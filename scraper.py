@@ -19,6 +19,7 @@ HEADERS = {
 
 MEMURLAR_CATEGORIES = [
     ("https://ilan.memurlar.net/kategori/4b-ilanlari/?Expire=false", "civil", "4/B"),
+    ("https://ilan.memurlar.net/kategori/mahalli-ilanlari/?Expire=false", "civil", "Mahalli"),
     ("https://ilan.memurlar.net/kategori/kpss-b-ilanlari/?Expire=false", "civil", "KPSS-B"),
     ("https://ilan.memurlar.net/kategori/akademik-ilanlar-devlet/?Expire=false", "university", "Devlet Üniv."),
     ("https://ilan.memurlar.net/kategori/akademik-ilanlar-vakif/?Expire=false", "university", "Vakıf Üniv."),
@@ -563,8 +564,50 @@ def _extract_rg_headline(entry_title: str, pdf_text: str) -> str:
     return entry_title
 
 
+def classify_civil_subcategories(
+    title: str,
+    raw_categories: list[str],
+    text: str = "",
+) -> tuple[list[str], str]:
+    """Return (subcategories, primary_group) for civil/4B/Mahalli ads."""
+    subcategories: list[str] = []
+    norm_title = normalize_tr(title)
+    norm_head = normalize_tr(f"{title}\n{text[:1500]}")
+
+    is_4b = "4/B" in raw_categories
+    if not raw_categories:
+        is_4b = bool(re.search(r"\b4\s*/\s*b\b|sözleşmeli\s+personel", norm_head))
+
+    is_mahalli = ("Mahalli" in raw_categories) or any(
+        kw in norm_title for kw in ("belediye", "il özel idaresi", "mahalli idare")
+    )
+
+    if is_4b:
+        subcategories.append("4/B")
+    if is_mahalli:
+        subcategories.append("Mahalli")
+    if not subcategories:
+        subcategories.append("Diğer")
+
+    if "Mahalli" in subcategories:
+        primary_group = "Mahalli"
+    elif "4/B" in subcategories:
+        primary_group = "4/B"
+    else:
+        primary_group = "Diğer"
+
+    return subcategories, primary_group
+
+
+def _format_memurlar_categories(raw_categories: list[str]) -> str:
+    cats = list(raw_categories)
+    if "Mahalli" in cats and "KPSS-B" in cats:
+        cats = [c for c in cats if c != "KPSS-B"]
+    return ", ".join(cats)
+
+
 def fetch_all_ads(progress_cb=None) -> dict:
-    """Fetch, cross-check, and classify Memurlar.net (4/B, KPSS-B, Akademik) and Resmî Gazete ads."""
+    """Fetch, cross-check, and classify Memurlar.net (4/B, Mahalli, KPSS-B, Akademik) and Resmî Gazete ads."""
 
     def report(msg: str) -> None:
         if progress_cb:
@@ -574,7 +617,7 @@ def fetch_all_ads(progress_cb=None) -> dict:
                 pass
 
     report("Memurlar.net ve Resmî Gazete listeleri alınıyor...")
-    with ThreadPoolExecutor(max_workers=5) as ex:
+    with ThreadPoolExecutor(max_workers=6) as ex:
         cat_futures = [
             ex.submit(_fetch_memurlar_category, url, kind, label)
             for url, kind, label in MEMURLAR_CATEGORIES
@@ -635,7 +678,7 @@ def fetch_all_ads(progress_cb=None) -> dict:
     total_university_scanned = 0
 
     for item in detailed_items:
-        cat_label = ", ".join(item["categories"])
+        cat_label = _format_memurlar_categories(item["categories"])
         checked_pdf = bool(item.get("checked_pdf", False))
         source_text = f"Memurlar.net ({cat_label})"
         if checked_pdf:
@@ -648,13 +691,20 @@ def fetch_all_ads(progress_cb=None) -> dict:
                 has_image_table=item["has_image_table"],
                 checked_pdf=checked_pdf,
             )
+            subcategories, primary_group = classify_civil_subcategories(
+                item["title"],
+                item["categories"],
+                item["detail_text"],
+            )
             record = {
                 "title": item["title"],
                 "source": source_text,
                 "link": item["link"],
                 "rg_pdf_url": item.get("rg_pdf_url", ""),
                 "deadline": item.get("deadline", ""),
-                "category": "4/B" if "4/B" in item["categories"] else "KPSS-B",
+                "category": primary_group,
+                "subcategories": subcategories,
+                "group": primary_group,
                 "match_reason": cls["match_reason"],
                 "match_snippet": cls["match_snippet"],
                 "needs_manual_check": cls["needs_manual_check"],
@@ -675,6 +725,8 @@ def fetch_all_ads(progress_cb=None) -> dict:
                         "rg_pdf_url": item.get("rg_pdf_url", ""),
                         "deadline": item.get("deadline", ""),
                         "category": "Üniversite",
+                        "subcategories": ["Üniversite"],
+                        "group": "Üniversite",
                         "match_reason": cls["match_reason"],
                         "match_snippet": cls["match_snippet"],
                         "needs_manual_check": False,
@@ -717,6 +769,8 @@ def fetch_all_ads(progress_cb=None) -> dict:
                             "rg_pdf_url": entry["pdf_url"],
                             "deadline": "",
                             "category": "Üniversite",
+                            "subcategories": ["Üniversite"],
+                            "group": "Üniversite",
                             "match_reason": cls["match_reason"],
                             "match_snippet": cls["match_snippet"],
                             "needs_manual_check": False,
@@ -729,13 +783,20 @@ def fetch_all_ads(progress_cb=None) -> dict:
                     has_image_table=False,
                     checked_pdf=True,
                 )
+                subcategories, primary_group = classify_civil_subcategories(
+                    headline,
+                    [],
+                    pdf_txt,
+                )
                 record = {
                     "title": headline,
                     "source": f"Resmî Gazete ({date_label})",
                     "link": entry["pdf_url"],
                     "rg_pdf_url": entry["pdf_url"],
                     "deadline": "",
-                    "category": "Resmî Gazete",
+                    "category": primary_group,
+                    "subcategories": subcategories,
+                    "group": primary_group,
                     "match_reason": cls["match_reason"],
                     "match_snippet": cls["match_snippet"],
                     "needs_manual_check": False,

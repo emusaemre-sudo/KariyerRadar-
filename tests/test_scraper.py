@@ -6,6 +6,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from scraper import (
     classify_civil_ad,
+    classify_civil_subcategories,
     classify_university_ad,
     match_any_bachelor,
     match_ilkogretim_matematik,
@@ -135,6 +136,58 @@ class TestClassifiers(unittest.TestCase):
             "İlköğretim Matematik Öğretmenliği lisans mezunu olmak ve tezli yüksek lisans yapmak.",
         )
         self.assertTrue(res["suitable"])
+
+
+class TestSubcategories(unittest.TestCase):
+    def test_pure_4b(self):
+        subs, grp = classify_civil_subcategories(
+            "Nükleer Düzenleme Kurumu 7 VKHİ Alacak",
+            ["4/B"],
+        )
+        self.assertEqual(subs, ["4/B"])
+        self.assertEqual(grp, "4/B")
+
+    def test_pure_mahalli(self):
+        subs, grp = classify_civil_subcategories(
+            "Bergama Belediyesi 4 Memur Alacak",
+            ["Mahalli", "KPSS-B"],
+        )
+        self.assertEqual(subs, ["Mahalli"])
+        self.assertEqual(grp, "Mahalli")
+
+    def test_combined_4b_and_mahalli(self):
+        subs, grp = classify_civil_subcategories(
+            "Safranbolu Belediyesi 1 Sözleşmeli Alacak",
+            ["4/B", "Mahalli", "KPSS-B"],
+        )
+        self.assertEqual(subs, ["4/B", "Mahalli"])
+        self.assertEqual(grp, "Mahalli")
+
+    def test_kpss_b_non_municipal_goes_to_diger(self):
+        subs, grp = classify_civil_subcategories(
+            "Hakimler ve Savcılar Kurulu 8 Memur Alacak",
+            ["KPSS-B"],
+        )
+        self.assertEqual(subs, ["Diğer"])
+        self.assertEqual(grp, "Diğer")
+
+    def test_standalone_rg_belediye_goes_to_mahalli(self):
+        subs, grp = classify_civil_subcategories(
+            "Karabük İli Safranbolu Belediye Başkanlığından",
+            [],
+            "4/B sözleşmeli personel alınacaktır.",
+        )
+        self.assertEqual(subs, ["4/B", "Mahalli"])
+        self.assertEqual(grp, "Mahalli")
+
+    def test_standalone_rg_contract_goes_to_4b(self):
+        subs, grp = classify_civil_subcategories(
+            "Enerji Piyasası Düzenleme Kurumundan — Sözleşmeli Personel Alım İlanı",
+            [],
+            "657 sayılı Kanunun 4/B maddesi kapsamında sözleşmeli personel alınacaktır.",
+        )
+        self.assertEqual(subs, ["4/B"])
+        self.assertEqual(grp, "4/B")
 
 
 if __name__ == "__main__":
