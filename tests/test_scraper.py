@@ -126,16 +126,107 @@ class TestClassifiers(unittest.TestCase):
     def test_university_ad_ignores_any_bachelor(self):
         res = classify_university_ad(
             "Sinop Üniversitesi Öğretim Elemanı Alımı",
-            "Herhangi bir lisans mezunu olup alanında 2 yıl tecrübe sahibi olmak.",
+            "Öğretim Görevlisi: Herhangi bir lisans mezunu olup alanında 2 yıl tecrübe sahibi olmak.",
         )
         self.assertFalse(res["suitable"])
 
-    def test_university_ad_matches_ilkogretim_matematik(self):
+    def test_university_ars_gor_imo_lisans_and_matematik_yl(self):
         res = classify_university_ad(
-            "Eğitim Fakültesi İlanı",
-            "İlköğretim Matematik Öğretmenliği lisans mezunu olmak ve tezli yüksek lisans yapmak.",
+            "Eğitim Fakültesi Araştırma Görevlisi İlanı",
+            "İlköğretim Matematik Öğretmenliği lisans mezunu olmak ve Matematik alanında tezli yüksek lisans yapıyor olmak.",
         )
         self.assertTrue(res["suitable"])
+        self.assertEqual(res["role"], "Araştırma Görevlisi")
+
+    def test_university_ars_gor_imo_lisans_and_matematik_egitimi_yl(self):
+        res = classify_university_ad(
+            "Eğitim Fakültesi İlanı",
+            "Araştırma Görevlisi: İlköğretim Matematik Öğretmenliği lisans mezunu olmak, Matematik Eğitimi anabilim dalında doktora yapıyor olmak.",
+        )
+        self.assertTrue(res["suitable"])
+        self.assertEqual(res["role"], "Araştırma Görevlisi")
+
+    def test_university_ars_gor_imo_lisans_and_bu_alanda_yl(self):
+        res = classify_university_ad(
+            "Eğitim Fakültesi Araştırma Görevlisi İlanı",
+            "İlköğretim Matematik Öğretmenliği lisans mezunu olmak, bu alanda tezli yüksek lisans yapıyor olmak.",
+        )
+        self.assertTrue(res["suitable"])
+        self.assertEqual(res["role"], "Araştırma Görevlisi")
+
+    def test_university_ogr_gor_imo_lisans_only(self):
+        res = classify_university_ad(
+            "Meslek Yüksekokulu Öğretim Elemanı Alımı",
+            "Öğretim Görevlisi (Ders Verecek) 1 kişi: İlköğretim Matematik Öğretmenliği lisans mezunu olmak.",
+        )
+        self.assertTrue(res["suitable"])
+        self.assertEqual(res["role"], "Öğretim Görevlisi")
+
+    def test_university_ars_gor_odtu_grad_only_isolated_from_prev_kimya_row(self):
+        text = (
+            "Araştırma Görevlisi Alım İlanı. "
+            "2026/II-2 Fen Edebiyat Kimya Kimya 1 75 SAY:70 Kimya Bölümü veya Kimya Öğretmenliği Bölümü lisans mezunu olmak. "
+            "Kimya Anabilim Dalı tezli yüksek lisans veya doktora öğrencisi olmak. Kimya Bölümü Tel: 0312 210 32 03 https://chem.metu.edu.tr "
+            "2026/II-3 Fen Edebiyat Matematik Matematik 1 75 SAY:80 Matematik Anabilim Dalı tezli yüksek lisans veya doktora öğrencisi olmak. "
+            "Matematik Bölümü Tel: 0312 210 29 71 www.math.metu.edu.tr"
+        )
+        res = classify_university_ad("Orta Doğu Teknik Üniversitesi Öğretim Üyesi ve Elemanı Alım İlanı", text)
+        self.assertTrue(res["suitable"])
+        self.assertEqual(res["role"], "Araştırma Görevlisi")
+        self.assertIn("Lisans şartsız", res["match_reason"])
+
+    def test_university_ogr_gor_grad_only_matematik(self):
+        res = classify_university_ad(
+            "Öğretim Görevlisi Alım İlanı",
+            "Öğretim Görevlisi: Matematik alanında tezli yüksek lisans mezunu olmak.",
+        )
+        self.assertTrue(res["suitable"])
+        self.assertEqual(res["role"], "Öğretim Görevlisi")
+
+    def test_university_rejects_imo_lisans_with_non_math_yl(self):
+        res = classify_university_ad(
+            "Eğitim Fakültesi Araştırma Görevlisi İlanı",
+            "İlköğretim Matematik Öğretmenliği lisans mezunu olup Özel Eğitim alanında tezli yüksek lisans yapıyor olmak.",
+        )
+        self.assertFalse(res["suitable"])
+
+    def test_university_rejects_fenedebiyat_matematik_lisans(self):
+        res = classify_university_ad(
+            "Bursa Teknik Üniversitesi Öğretim Üyesi ve Elemanı Alımı",
+            "Araştırma Görevlisi: Bilgisayar Mühendisliği, Matematik veya İstatistik lisans mezunu olmak, Matematik alanında tezli yüksek lisans yapıyor olmak.",
+        )
+        self.assertFalse(res["suitable"])
+
+    def test_university_accepts_matematik_veya_imo_lisans_with_math_yl(self):
+        res = classify_university_ad(
+            "Araştırma Görevlisi İlanı",
+            "Matematik veya İlköğretim Matematik Öğretmenliği lisans programından mezun olup Matematik alanında tezli yüksek lisans yapıyor olmak.",
+        )
+        self.assertTrue(res["suitable"])
+        self.assertEqual(res["role"], "Araştırma Görevlisi")
+
+    def test_university_rejects_ogretim_uyesi_even_with_imo(self):
+        res = classify_university_ad(
+            "Biruni Üniversitesi Öğretim Üyesi Alım İlanı",
+            "Doktor Öğretim Üyesi 1 Eğitim Fakültesi İlköğretim Matematik Öğretmenliği Matematik Eğitimi alanında doçent unvanına sahip olmak.",
+        )
+        self.assertFalse(res["suitable"])
+
+    def test_university_rejects_mixed_pdf_where_math_is_profesor(self):
+        text = (
+            "10 Fen-Edebiyat Fakültesi Matematik Uygulamalı Matematik Doçent 1 Doçent ünvanını Matematik bilim alanında almış olmak. "
+            "14 Fen-Edebiyat Fakültesi Matematik Geometri Doktor Öğretim Üyesi 1 Doktora ünvanını Matematik programında almış olmak. "
+            "Araştırma Görevlisi: 1 Mühendislik Fakültesi Bilgisayar Mühendisliği Bilgisayar Mühendisliği lisans mezunu olmak."
+        )
+        res = classify_university_ad("Kırklareli Üniversitesi Öğretim Üyesi ve Elemanı Alım İlanı", text)
+        self.assertFalse(res["suitable"])
+
+    def test_university_rejects_matematik_muhendisligi_yl(self):
+        res = classify_university_ad(
+            "Araştırma Görevlisi İlanı",
+            "Araştırma Görevlisi: Matematik Mühendisliği alanında tezli yüksek lisans yapıyor olmak.",
+        )
+        self.assertFalse(res["suitable"])
 
 
 class TestSubcategories(unittest.TestCase):

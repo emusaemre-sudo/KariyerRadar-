@@ -232,15 +232,208 @@ def classify_civil_ad(
     }
 
 
+_NON_FACULTY_REGULATION = re.compile(r"öğretim\s+üyesi\s+dışındaki")
+_ROLE_EXCLUDED_RE = re.compile(
+    r"profesör|prof\.?\s*dr\.?|doçent|doç\.?\s*dr\.?|"
+    r"doktor\s+öğretim\s+üyesi|dr\.?\s*öğr\.?\s*üyesi|"
+    r"doçent\s+[uü]nvan\w*|doktora\s+(?:[uü]nvan\w*|derece\w*)"
+)
+_ROLE_ARS_RE = re.compile(r"araştırma\s+görevli\w*|arş\.?\s*gör\.?")
+_ROLE_OGR_RE = re.compile(r"öğretim\s+görevli\w*|öğr\.?\s*gör\.?")
+_SECTION_MARKER_RE = re.compile(
+    r"(?P<ars>araştırma\s+görevli\w*|arş\.?\s*gör\.?)|"
+    r"(?P<ogr>öğretim\s+görevli\w*|öğr\.?\s*gör\.?)|"
+    r"(?P<excl>profesör|prof\.?\s*dr\.?|doçent|doç\.?\s*dr\.?|"
+    r"doktor\s+öğretim\s+üyesi|dr\.?\s*öğr\.?\s*üyesi|"
+    r"öğretim\s+üyesi(?!\s+dışındaki))"
+)
+
+_ROW_PREV_END_RE = re.compile(
+    r"tel\s*:[^a-zA-Z0-9]{0,3}[\d\s()/-]{6,}|"
+    r"https?://\S+|www\.\S+|"
+    r"çeşitli\s+ilanlar?\s*\d*|"
+    r"\d{2}\.\d{2}\.\d{4}\s+“[a-zçğıöşü]+”[^.]{0,60}“çeşitli\s+ilanlar”\s*\d*"
+)
+_ROW_CURR_START_RE = re.compile(
+    r"\b20\d{2}/[a-z0-9-]+|"
+    r"ilan\s+no\s*:?|"
+    r"araştırma\s+görevli\w*|öğretim\s+görevli\w*|"
+    r"arş\.?\s*gör\.?|öğr\.?\s*gör\.?"
+)
+_ROW_NEXT_BOUNDARY_RE = re.compile(
+    r"tel\s*:|https?://|www\.|"
+    r"\b20\d{2}/[a-z0-9-]+|"
+    r"\d{2}\.\d{2}\.\d{4}\s+“|"
+    r"profesör|doçent|doktor\s+öğretim\s+üyesi|dr\.?\s*öğr\.?\s*üyesi"
+)
+
+_BACHELOR_TRIGGER_RE = re.compile(
+    r"(?<!yüksek\s)\blisans\s+(?:mezun\w*|program\w*|bölüm\w*|derece\w*|eğitim\w*)|"
+    r"(?<!yüksek\s)\blisans\s+ve\s+(?:tezli\s+)?(?:yüksek\s+lisans|lisansüstü)|"
+    r"(?:bölüm\w*|program\w*|fakülte\w*)\s+(?:herhangi\s+birinden\s+|birinden\s+)?mezun\w*\s+olmak|"
+    r"(?<!yüksek\s)lisans(?:\s+veya\s+lisansüstü)?\s+mezunu\s+olmak"
+)
+_GRAD_TRIGGER_RE = re.compile(r"\b(?:tezli\s+)?yüksek\s+lisans\b|\bdoktora\b|\blisansüstü\b")
+_GRAD_MATH_RE = re.compile(
+    r"ilköğretim\s+matematik|"
+    r"matematik\s+eğitimi|"
+    r"\bmatematik\b(?!\s+mühendisliğ|\s+ve\s+bilgisayar|\s+ve\s+fen\s+bilimleri\s+eğitimi)"
+)
+_GRAD_BACKREF_RE = re.compile(
+    r"\b(?:bu|ilgili|aynı)\s+alan(?:da|larda|lardan\s+birinde|ına|ında)?\b"
+)
+_ACADEMIC_CANDIDATE_RE = re.compile(
+    r"ilköğretim\s+matematik|\bmatematik\b(?!\s+mühendisliğ|\s+ve\s+bilgisayar)"
+)
+
+
+def _detect_role_at(norm_text: str, pos: int) -> str | None:
+    """Determine whether position `pos` belongs to Araştırma Görevlisi, Öğretim Görevlisi, or excluded faculty."""
+    win_start = max(0, pos - 260)
+    win_end = min(len(norm_text), pos + 160)
+    window = norm_text[win_start:win_end]
+    rel_pos = pos - win_start
+
+    # Immediate kadro-row role markers
+    local_markers: list[tuple[int, int, str | None]] = []
+    for regex, role_val in (
+        (_ROLE_EXCLUDED_RE, None),
+        (_ROLE_ARS_RE, "Araştırma Görevlisi"),
+        (_ROLE_OGR_RE, "Öğretim Görevlisi"),
+    ):
+        for m in regex.finditer(window):
+            local_markers.append((m.start(), m.end(), role_val))
+
+    before_local = [mk for mk in local_markers if mk[1] <= rel_pos + 15]
+    if before_local:
+        # Closest marker ending at/before pos
+        return max(before_local, key=lambda mk: mk[1])[2]
+
+    after_local = [mk for mk in local_markers if mk[0] > rel_pos and mk[0] <= rel_pos + 120]
+    if after_local:
+        return min(after_local, key=lambda mk: mk[0])[2]
+
+    # Fall back to the most recent section heading marker anywhere before `pos`
+    last_section: str | None = None
+    for m in _SECTION_MARKER_RE.finditer(norm_text, 0, pos):
+        if m.lastgroup == "ars":
+            last_section = "Araştırma Görevlisi"
+        elif m.lastgroup == "ogr":
+            last_section = "Öğretim Görevlisi"
+        else:
+            last_section = None
+    return last_section
+
+
+def _extract_kadro_row(norm_text: str, start: int, end: int) -> tuple[int, int]:
+    """Isolate a single kadro row around (start, end) to avoid adjacent-row bleed."""
+    search_left = max(0, start - 340)
+    left_slice = norm_text[search_left:start]
+
+    row_start = search_left
+    for m in _ROW_PREV_END_RE.finditer(left_slice):
+        row_start = max(row_start, search_left + m.end())
+    for m in _ROW_CURR_START_RE.finditer(left_slice):
+        row_start = max(row_start, search_left + m.start())
+
+    search_right = min(len(norm_text), end + 300)
+    right_slice = norm_text[end:search_right]
+    row_end = search_right
+    m_next = _ROW_NEXT_BOUNDARY_RE.search(right_slice)
+    if m_next:
+        row_end = end + m_next.start()
+
+    # Also stop before trailing Arş. Gör. / Öğr. Gör. belonging to the NEXT row (far after match)
+    m_next_role = re.search(r"(?:araştırma\s+görevli|öğretim\s+görevli)", right_slice[120:])
+    if m_next_role:
+        row_end = min(row_end, end + 120 + m_next_role.start())
+
+    return row_start, row_end
+
+
+def _evaluate_academic_row(row_norm: str) -> tuple[bool, str]:
+    """Evaluate bachelor and graduate degree requirements within one isolated academic kadro row."""
+    clauses = [
+        c.strip()
+        for c in re.split(r"[.;]+|\bolup\b|,(?=\s*(?:[^,]{0,70}(?:yüksek\s+lisans|doktora|lisansüstü)))", row_norm)
+        if c and c.strip()
+    ]
+    if not clauses:
+        clauses = [row_norm]
+
+    bachelor_clauses = []
+    grad_clauses = []
+    for cl in clauses:
+        has_grad_cl = bool(_GRAD_TRIGGER_RE.search(cl))
+        # Strip "yüksek lisans" temporarily to detect true bachelor triggers cleanly
+        cl_no_yl = re.sub(r"\b(?:tezli\s+)?yüksek\s+lisans\b", "", cl)
+        has_bach_cl = bool(_BACHELOR_TRIGGER_RE.search(cl_no_yl))
+
+        if has_bach_cl:
+            bachelor_clauses.append(cl)
+        if has_grad_cl:
+            grad_clauses.append(cl)
+
+    has_bachelor_req = len(bachelor_clauses) > 0
+    has_grad_req = len(grad_clauses) > 0
+
+    bachelor_ok = False
+    if has_bachelor_req:
+        bachelor_text = " . ".join(bachelor_clauses)
+        bachelor_ok = match_ilkogretim_matematik(bachelor_text)[0] or match_any_bachelor(bachelor_text)[0]
+
+    grad_math_ok = False
+    if has_grad_req:
+        grad_text = " . ".join(grad_clauses)
+        for m in _GRAD_MATH_RE.finditer(grad_text):
+            if not _has_negative_window(grad_text, m.start(), m.end()):
+                grad_math_ok = True
+                break
+        if not grad_math_ok and has_bachelor_req and bachelor_ok:
+            if _GRAD_BACKREF_RE.search(grad_text):
+                grad_math_ok = True
+
+    if has_bachelor_req:
+        if not bachelor_ok:
+            return False, ""
+        if has_grad_req:
+            if not grad_math_ok:
+                return False, ""
+            return True, "İMÖ Lisans + Matematik YL/Doktora"
+        return True, "İlköğretim Matematik Öğretmenliği"
+
+    if has_grad_req and grad_math_ok:
+        return True, "Matematik YL/Doktora (Lisans şartsız)"
+
+    return False, ""
+
+
 def classify_university_ad(title: str, text: str) -> dict:
-    """Classify a university/academic ad strictly for İlköğretim Matematik Öğretmenliği."""
+    """Classify a university/academic ad strictly for Arş. Gör. / Öğr. Gör. with math eligibility."""
     combined = f"{title}\n{text}"
-    ok, reason, snippet = match_ilkogretim_matematik(combined)
-    return {
-        "suitable": ok,
-        "match_reason": reason,
-        "match_snippet": snippet,
-    }
+    display = prepare_display_text(combined)
+    norm = normalize_tr(display)
+
+    if not (_ROLE_ARS_RE.search(norm) or _ROLE_OGR_RE.search(norm)):
+        return {"suitable": False, "role": "", "match_reason": "", "match_snippet": ""}
+
+    for m in _ACADEMIC_CANDIDATE_RE.finditer(norm):
+        if _has_negative_window(norm, m.start(), m.end()):
+            continue
+        role = _detect_role_at(norm, m.start())
+        if role is None:
+            continue
+        row_start, row_end = _extract_kadro_row(norm, m.start(), m.end())
+        ok, detail_reason = _evaluate_academic_row(norm[row_start:row_end])
+        if ok:
+            return {
+                "suitable": True,
+                "role": role,
+                "match_reason": f"{role} • {detail_reason}",
+                "match_snippet": _extract_snippet(display, row_start, row_end, pad_left=0, pad_right=0),
+            }
+
+    return {"suitable": False, "role": "", "match_reason": "", "match_snippet": ""}
 
 
 def _clean_memurlar_title(raw_title: str) -> str:
@@ -717,6 +910,7 @@ def fetch_all_ads(progress_cb=None) -> dict:
             total_university_scanned += 1
             cls = classify_university_ad(item["title"], item["detail_text"])
             if cls["suitable"]:
+                role_tag = cls.get("role") or "Üniversite"
                 university_suitable.append(
                     {
                         "title": item["title"],
@@ -725,8 +919,9 @@ def fetch_all_ads(progress_cb=None) -> dict:
                         "rg_pdf_url": item.get("rg_pdf_url", ""),
                         "deadline": item.get("deadline", ""),
                         "category": "Üniversite",
-                        "subcategories": ["Üniversite"],
+                        "subcategories": [role_tag],
                         "group": "Üniversite",
+                        "role": role_tag,
                         "match_reason": cls["match_reason"],
                         "match_snippet": cls["match_snippet"],
                         "needs_manual_check": False,
@@ -761,6 +956,7 @@ def fetch_all_ads(progress_cb=None) -> dict:
                 total_university_scanned += 1
                 cls = classify_university_ad(headline, pdf_txt)
                 if cls["suitable"]:
+                    role_tag = cls.get("role") or "Üniversite"
                     university_suitable.append(
                         {
                             "title": headline,
@@ -769,8 +965,9 @@ def fetch_all_ads(progress_cb=None) -> dict:
                             "rg_pdf_url": entry["pdf_url"],
                             "deadline": "",
                             "category": "Üniversite",
-                            "subcategories": ["Üniversite"],
+                            "subcategories": [role_tag],
                             "group": "Üniversite",
+                            "role": role_tag,
                             "match_reason": cls["match_reason"],
                             "match_snippet": cls["match_snippet"],
                             "needs_manual_check": False,

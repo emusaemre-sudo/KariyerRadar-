@@ -9,6 +9,8 @@ SUBCATEGORY_BADGE_COLORS = {
     "Mahalli": ("#581C87", ft.colors.PURPLE_200),
     "Diğer": ("#334155", ft.colors.GREY_300),
     "Üniversite": ("#1E3A8A", ft.colors.CYAN_200),
+    "Araştırma Görevlisi": ("#164E63", ft.colors.CYAN_200),
+    "Öğretim Görevlisi": ("#312E81", ft.colors.INDIGO_200),
 }
 
 GROUP_TITLES = [
@@ -429,7 +431,7 @@ def main(page: ft.Page):
             if not last_results["university_suitable"]:
                 university_list.controls.append(
                     ft.Text(
-                        "Şu an İlköğretim Matematik Öğretmenliği şartı içeren üniversite ilanı bulunamadı.",
+                        "Şu an kriterlerinize uygun Araştırma Görevlisi veya Öğretim Görevlisi ilanı bulunamadı.",
                         color=ft.colors.GREY_400,
                     )
                 )
